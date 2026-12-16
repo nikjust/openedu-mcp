@@ -391,6 +391,140 @@
   }
 
   /**
+   * Detect and extract a MatchingTableVueApp (OpenEdu / UrFU) block inside a problem container.
+   * @param {Element} innerProblem
+   */
+  function parseMatchingTable(innerProblem) {
+    const appEl =
+      innerProblem.querySelector('.adv-app[data-type="MatchingTableVueApp"]') ||
+      innerProblem.querySelector('table.matching-table')?.closest('.adv-app') ||
+      innerProblem.querySelector('table.matching-table')?.parentElement;
+
+    const tableEl = appEl ? appEl.querySelector('table.matching-table') : null;
+    if (!appEl || !tableEl) return null;
+
+    // Extract prompt text shown above the table inside the Vue app
+    let prompt = '';
+    const rootChildren = Array.from(appEl.children);
+    const vueRoot = rootChildren.find((c) => c.querySelector('table.matching-table')) || appEl;
+    for (const child of Array.from(vueRoot.children)) {
+      if (child === tableEl || child.contains(tableEl)) break;
+      const txt = extractCleanText(child);
+      if (txt) {
+        prompt = prompt ? `${prompt}\n${txt}` : txt;
+      }
+    }
+
+    const rows = Array.from(tableEl.querySelectorAll('tr'));
+    const tableHeaders = [];
+    if (rows.length > 0) {
+      const firstRowCells = Array.from(rows[0].children);
+      const allFixed = firstRowCells.every(
+        (td) => !td.matches('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]')
+      );
+      if (allFixed) {
+        for (const td of firstRowCells) {
+          tableHeaders.push(extractCleanText(td));
+        }
+      }
+    }
+
+    const cells = [];
+    const options = [];
+    const seenOptionIds = new Set();
+
+    rows.forEach((tr, rIdx) => {
+      const tds = Array.from(tr.children);
+      const fixedTextsInRow = tds
+        .filter((td) => !td.matches('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]'))
+        .map((td) => extractCleanText(td))
+        .filter(Boolean);
+      const rowLabel = fixedTextsInRow.join(' | ') || `Row ${rIdx + 1}`;
+
+      tds.forEach((td, cIdx) => {
+        if (!td.matches('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]')) {
+          return;
+        }
+        const cellId = td.getAttribute('id') || `cell_${rIdx}_${cIdx}`;
+        const capAttr = td.getAttribute('capacity');
+        const capacity = capAttr && /^\d+$/.test(capAttr.trim()) ? Number.parseInt(capAttr.trim(), 10) : null;
+
+        const placedEls = Array.from(td.querySelectorAll('[data-problem-type="answer"], .answer'));
+        const assignedAnswers = placedEls.map((el) => {
+          const ansId = el.getAttribute('id') || '';
+          const label = extractCleanText(el);
+          if (ansId && !seenOptionIds.has(ansId)) {
+            seenOptionIds.add(ansId);
+            options.push({
+              id: ansId,
+              value: ansId,
+              label,
+              selected: true,
+              placedInCellId: cellId,
+            });
+          }
+          return { id: ansId || null, label };
+        });
+
+        cells.push({
+          cellId,
+          rowIndex: rIdx,
+          rowLabel,
+          colIndex: cIdx,
+          colLabel: tableHeaders[cIdx] || null,
+          capacity,
+          assignedAnswers,
+        });
+      });
+    });
+
+    // Collect remaining unplaced answers from the answers bank
+    const bankAnswers = Array.from(
+      appEl.querySelectorAll('.answers [data-problem-type="answer"], .answers .answer')
+    );
+    for (const el of bankAnswers) {
+      if (tableEl.contains(el)) continue;
+      const ansId = el.getAttribute('id') || '';
+      const label = extractCleanText(el);
+      if (!label && !ansId) continue;
+      if (ansId && seenOptionIds.has(ansId)) continue;
+      if (ansId) seenOptionIds.add(ansId);
+      options.push({
+        id: ansId || null,
+        value: ansId || label,
+        label,
+        selected: false,
+        placedInCellId: null,
+      });
+    }
+
+    const currentAnswer = {};
+    let hasAnyAssigned = false;
+    for (const cell of cells) {
+      if (cell.assignedAnswers.length > 0) {
+        hasAnyAssigned = true;
+        currentAnswer[cell.rowLabel] = cell.assignedAnswers.map((a) => a.label);
+      }
+    }
+
+    const hiddenInput = innerProblem.querySelector('.capa_inputtype input[type="text"], input[name^="input_"]');
+    const status = detectStatus(innerProblem);
+
+    return {
+      index: 1,
+      type: 'matching_table',
+      prompt: prompt || null,
+      tableHeaders,
+      cells,
+      options,
+      currentAnswer: hasAnyAssigned ? currentAnswer : null,
+      rawInputValue: hiddenInput && hiddenInput.value ? hiddenInput.value : null,
+      status,
+      feedback: null,
+    };
+  }
+
+  /**
    * Extract all test problem blocks from the document.
    * @param {Document} [doc]
    * @param {{ includeRawText?: boolean }} [options]
@@ -438,14 +572,19 @@
       }
       const introText = introParts.length > 0 ? introParts.join('\n') : null;
 
-      // Find individual response wrappers
-      const responseWrappers = getResponseWrappers(innerProblem);
+      // Check for MatchingTableVueApp before generic response wrappers
+      const matchingTableQuestion = parseMatchingTable(innerProblem);
+      let questions;
+      if (matchingTableQuestion) {
+        questions = [matchingTableQuestion];
+      } else {
+        const responseWrappers = getResponseWrappers(innerProblem);
+        questions = responseWrappers.map((w, qIdx) => parseQuestionWrapper(w, qIdx + 1));
 
-      const questions = responseWrappers.map((w, qIdx) => parseQuestionWrapper(w, qIdx + 1));
-
-      // If there's a single question with no own prompt, use introText as its prompt
-      if (questions.length === 1 && !questions[0].prompt && introText) {
-        questions[0].prompt = introText;
+        // If there's a single question with no own prompt, use introText as its prompt
+        if (questions.length === 1 && !questions[0].prompt && introText) {
+          questions[0].prompt = introText;
+        }
       }
 
       // Extract visible hints / solutions / explanations
@@ -665,11 +804,323 @@
   }
 
   /**
+   * Wait a short delay for Vue/React microtask DOM updates.
+   * @param {number} ms
+   */
+  function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Simulate HTML5 Drag-and-Drop as a fallback if click-to-place did not move the card.
+   * @param {Element} sourceEl
+   * @param {Element} targetEl
+   */
+  function dispatchDragDrop(sourceEl, targetEl) {
+    const win = sourceEl.ownerDocument?.defaultView || globalScope;
+    const DragEv = win.DragEvent || win.Event || Event;
+    let dataTransfer = null;
+    try {
+      dataTransfer = win.DataTransfer ? new win.DataTransfer() : null;
+    } catch {
+      dataTransfer = null;
+    }
+    const init = dataTransfer ? { bubbles: true, cancelable: true, dataTransfer } : { bubbles: true, cancelable: true };
+    sourceEl.dispatchEvent(new DragEv('dragstart', init));
+    targetEl.dispatchEvent(new DragEv('dragenter', init));
+    targetEl.dispatchEvent(new DragEv('dragover', init));
+    targetEl.dispatchEvent(new DragEv('drop', init));
+    sourceEl.dispatchEvent(new DragEv('dragend', init));
+  }
+
+  /**
+   * Simulate Pointer + Mouse drag using real element bounding-box coordinates
+   * (works with Dragula, SortableJS, jQuery UI, and custom Vue pointer/mouse drag handlers).
+   * @param {Element} sourceEl
+   * @param {Element} targetEl
+   */
+  async function dispatchPointerMouseDrag(sourceEl, targetEl) {
+    const win = sourceEl.ownerDocument?.defaultView || globalScope;
+    const doc = sourceEl.ownerDocument || globalScope.document;
+    const MouseEv = win.MouseEvent || MouseEvent;
+    const PointerEv = win.PointerEvent || MouseEv;
+
+    if (typeof sourceEl.scrollIntoView === 'function') {
+      sourceEl.scrollIntoView({ block: 'center', inline: 'center' });
+    }
+    const srcRect = sourceEl.getBoundingClientRect();
+    const tgtRect = targetEl.getBoundingClientRect();
+
+    const sx = srcRect.left + srcRect.width / 2;
+    const sy = srcRect.top + srcRect.height / 2;
+    const tx = tgtRect.left + tgtRect.width / 2;
+    const ty = tgtRect.top + tgtRect.height / 2;
+
+    const commonDown = {
+      bubbles: true,
+      cancelable: true,
+      view: win,
+      clientX: sx,
+      clientY: sy,
+      button: 0,
+      buttons: 1,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+    };
+    sourceEl.dispatchEvent(new PointerEv('pointerdown', commonDown));
+    sourceEl.dispatchEvent(new MouseEv('mousedown', commonDown));
+    await delay(30);
+
+    // Move slightly to trigger drag threshold, then move to target center
+    const midX = sx + (tx - sx) * 0.5;
+    const midY = sy + (ty - sy) * 0.5;
+    for (const [x, y, el] of [
+      [sx + 8, sy + 8, doc],
+      [midX, midY, doc],
+      [tx, ty, targetEl],
+    ]) {
+      const moveInit = {
+        bubbles: true,
+        cancelable: true,
+        view: win,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+      };
+      el.dispatchEvent(new PointerEv('pointermove', moveInit));
+      el.dispatchEvent(new MouseEv('mousemove', moveInit));
+      doc.dispatchEvent(new MouseEv('mousemove', moveInit));
+      await delay(25);
+    }
+
+    const upInit = {
+      bubbles: true,
+      cancelable: true,
+      view: win,
+      clientX: tx,
+      clientY: ty,
+      button: 0,
+      buttons: 0,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+    };
+    targetEl.dispatchEvent(new PointerEv('pointerup', upInit));
+    targetEl.dispatchEvent(new MouseEv('mouseup', upInit));
+    doc.dispatchEvent(new MouseEv('mouseup', upInit));
+    await delay(50);
+  }
+
+  /**
+   * Move a MatchingTable answer card element into a target dropzone element
+   * (either a table cell or the answers bank) using click-to-place, pointer/mouse drag, and HTML5 DnD fallbacks.
+   * @param {Element} answerEl
+   * @param {Element} targetEl
+   * @returns {Promise<boolean>}
+   */
+  async function moveMatchingCard(answerEl, targetEl) {
+    if (!answerEl || !targetEl) return false;
+    if (targetEl.contains(answerEl)) return true;
+
+    // Strategy 1: Pointer + Mouse drag with bounding-box coordinates (Dragula / Vue drag)
+    await dispatchPointerMouseDrag(answerEl, targetEl);
+    if (targetEl.contains(answerEl)) return true;
+
+    // Strategy 2: Click-to-select + click-to-place
+    answerEl.click();
+    await delay(40);
+    targetEl.click();
+    await delay(60);
+    if (targetEl.contains(answerEl)) return true;
+
+    // Strategy 3: HTML5 drag-and-drop fallback
+    dispatchDragDrop(answerEl, targetEl);
+    await delay(60);
+
+    return targetEl.contains(answerEl);
+  }
+
+  /**
+   * Normalize matching table assignment input into [{ cellKey, answerKeys: string[] }].
+   * Accepts an object map ({ [cellIdOrRowLabel]: answer | answer[] }),
+   * an array of { cell/cellId, answer/answers/answerIds }, or a JSON string of either.
+   * @param {any} rawValue
+   */
+  function normalizeMatchingPairs(rawValue) {
+    let val = rawValue;
+    if (typeof val === 'string') {
+      try {
+        val = JSON.parse(val);
+      } catch {
+        return [];
+      }
+    }
+
+    if (Array.isArray(val)) {
+      const pairs = [];
+      for (const entry of val) {
+        if (!entry || typeof entry !== 'object') continue;
+        const cellKey = entry.cellId ?? entry.cell ?? entry.rowLabel ?? entry.target;
+        const rawAns = entry.answerIds ?? entry.answers ?? entry.answer ?? entry.value;
+        if (cellKey === undefined || cellKey === null) continue;
+        const answerKeys = Array.isArray(rawAns)
+          ? rawAns.map((a) => String(a))
+          : rawAns !== undefined && rawAns !== null
+            ? [String(rawAns)]
+            : [];
+        pairs.push({ cellKey: String(cellKey), answerKeys });
+      }
+      return pairs;
+    }
+
+    if (val && typeof val === 'object') {
+      return Object.entries(val).map(([cellKey, rawAns]) => ({
+        cellKey: String(cellKey),
+        answerKeys: Array.isArray(rawAns)
+          ? rawAns.map((a) => String(a))
+          : rawAns !== undefined && rawAns !== null
+            ? [String(rawAns)]
+            : [],
+      }));
+    }
+
+    return [];
+  }
+
+  /**
+   * Apply answers to a MatchingTableVueApp problem.
+   * @param {Element} innerProblem
+   * @param {any} item
+   */
+  async function applyMatchingTableAnswers(innerProblem, item) {
+    const appEl =
+      innerProblem.querySelector('.adv-app[data-type="MatchingTableVueApp"]') ||
+      innerProblem.querySelector('table.matching-table')?.closest('.adv-app') ||
+      innerProblem.querySelector('table.matching-table')?.parentElement;
+    const tableEl = appEl ? appEl.querySelector('table.matching-table') : null;
+    if (!appEl || !tableEl) {
+      return {
+        questionIndex: item.questionIndex ?? 1,
+        type: 'matching_table',
+        applied: false,
+        error: 'Таблица соответствий не найдена',
+      };
+    }
+
+    const parsed = parseMatchingTable(innerProblem);
+    const pairs = normalizeMatchingPairs(item.matches ?? item.value);
+    if (pairs.length === 0) {
+      return {
+        questionIndex: item.questionIndex ?? 1,
+        type: 'matching_table',
+        applied: false,
+        error: 'Передайте соответствия в формате { "Строка или cellId": "Ответ" | ["Ответ 1", "Ответ 2"] }',
+      };
+    }
+
+    const bankEl = appEl.querySelector('.answers[data-problem-type="answers"], .answers');
+    const allCells = parsed.cells;
+
+    const findCellMeta = (cellKey) => {
+      const norm = normalizeText(cellKey).toLowerCase();
+      return (
+        allCells.find((c) => c.cellId === cellKey) ||
+        allCells.find((c) => normalizeText(c.rowLabel).toLowerCase() === norm) ||
+        allCells.find((c) => normalizeText(`${c.rowLabel} | ${c.colLabel || ''}`).toLowerCase() === norm)
+      );
+    };
+
+    const findAnswerElement = (answerKey) => {
+      const allCards = Array.from(appEl.querySelectorAll('[data-problem-type="answer"], .answers .answer'));
+      const norm = normalizeText(answerKey).toLowerCase();
+      return (
+        allCards.find((el) => el.getAttribute('id') === answerKey) ||
+        allCards.find((el) => normalizeText(extractCleanText(el)).toLowerCase() === norm)
+      );
+    };
+
+    const placements = [];
+    const errors = [];
+
+    for (const pair of pairs) {
+      const cellMeta = findCellMeta(pair.cellKey);
+      if (!cellMeta) {
+        errors.push(`Ячейка "${pair.cellKey}" не найдена`);
+        continue;
+      }
+
+      const escapedCellId =
+        typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(cellMeta.cellId) : cellMeta.cellId;
+      const cellEl =
+        tableEl.querySelector(`#${escapedCellId}`) ||
+        Array.from(tableEl.querySelectorAll('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]'))[
+          allCells.indexOf(cellMeta)
+        ];
+
+      if (!cellEl) {
+        errors.push(`DOM-элемент ячейки "${cellMeta.cellId}" не найден`);
+        continue;
+      }
+
+      const desiredCards = [];
+      for (const ansKey of pair.answerKeys) {
+        const cardEl = findAnswerElement(ansKey);
+        if (!cardEl) {
+          errors.push(`Вариант ответа "${ansKey}" не найден`);
+          continue;
+        }
+        desiredCards.push({ ansKey, cardEl });
+      }
+
+      // Return any currently placed cards in this cell that are not in desiredCards back to bank
+      if (bankEl) {
+        const existingCards = Array.from(cellEl.querySelectorAll('[data-problem-type="answer"]'));
+        for (const existing of existingCards) {
+          if (!desiredCards.some((d) => d.cardEl === existing)) {
+            await moveMatchingCard(existing, bankEl);
+          }
+        }
+      }
+
+      const placedLabels = [];
+      for (const { ansKey, cardEl } of desiredCards) {
+        const moved = await moveMatchingCard(cardEl, cellEl);
+        if (moved) {
+          placedLabels.push(extractCleanText(cardEl) || ansKey);
+        } else {
+          errors.push(`Не удалось переместить "${ansKey}" в ячейку "${cellMeta.rowLabel}"`);
+        }
+      }
+
+      placements.push({
+        cellId: cellMeta.cellId,
+        rowLabel: cellMeta.rowLabel,
+        placed: placedLabels,
+      });
+    }
+
+    const hiddenInput = innerProblem.querySelector('.capa_inputtype input[type="text"], input[name^="input_"]');
+    return {
+      questionIndex: item.questionIndex ?? 1,
+      type: 'matching_table',
+      applied: errors.length === 0 && placements.length > 0,
+      placements,
+      hiddenInputValue: hiddenInput ? hiddenInput.value : null,
+      error: errors.length > 0 ? errors.join('; ') : undefined,
+    };
+  }
+
+  /**
    * Fill/select answers in a test problem without submitting.
    * @param {Document} [doc]
-   * @param {{ problemId?: string, answers: Array<{ questionIndex: number, value?: any, optionIndex?: number, optionIndices?: number[] }> }} [options]
+   * @param {{ problemId?: string, answers: Array<{ questionIndex: number, value?: any, matches?: any, optionIndex?: number, optionIndices?: number[] }> }} [options]
    */
-  function setTestAnswers(doc = globalScope.document, options = {}) {
+  async function setTestAnswers(doc = globalScope.document, options = {}) {
     const frameUrl = doc.location ? doc.location.href : '';
     const resolved = resolveProblemContainer(doc, options.problemId);
     if (!resolved) {
@@ -678,9 +1129,24 @@
 
     const { container, problemId } = resolved;
     const innerProblem = container.querySelector('.problem') || container;
-    const wrappers = getResponseWrappers(innerProblem);
     const answers = Array.isArray(options.answers) ? options.answers : [];
     const results = [];
+
+    // Handle MatchingTableVueApp problems first
+    if (parseMatchingTable(innerProblem)) {
+      for (const item of answers) {
+        const mtResult = await applyMatchingTableAnswers(innerProblem, item);
+        results.push(mtResult);
+      }
+      return {
+        found: true,
+        problemId,
+        frameUrl,
+        results,
+      };
+    }
+
+    const wrappers = getResponseWrappers(innerProblem);
 
     for (const item of answers) {
       const qIndex = Number(item.questionIndex);

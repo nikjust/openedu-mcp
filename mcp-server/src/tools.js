@@ -134,7 +134,7 @@ export function registerOpenEduTools(server, bridge) {
 
   server.tool(
     'set_test_answers',
-    'Выбрать или ввести ответы в тестовом задании на openedu.ru (radio, checkbox, dropdown, text/numerical input, textarea) без отправки на проверку.',
+    'Выбрать или ввести ответы в тестовом задании на openedu.ru (radio, checkbox, dropdown, text/numerical input, textarea, matching_table — таблицы соответствий MatchingTableVueApp) без отправки на проверку.',
     {
       tabId: z
         .number()
@@ -155,9 +155,22 @@ export function registerOpenEduTools(server, bridge) {
               .positive()
               .describe('Порядковый номер вопроса внутри задания (1-based, как в get_test_problems).'),
             value: z
-              .union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
+              .union([
+                z.string(),
+                z.number(),
+                z.array(z.union([z.string(), z.number()])),
+                z.record(z.string(), z.union([z.string(), z.array(z.string())])),
+              ])
               .optional()
-              .describe('Значение ответа: текст или value варианта (для radio/dropdown), массив значений (для checkbox/нескольких полей), строка или число (для text/numerical/textarea).'),
+              .describe(
+                'Значение ответа: текст или value варианта (radio/dropdown), массив значений (checkbox/нескольких полей), строка или число (text/numerical/textarea), либо объект-словарь { "rowLabel или cellId": "Ответ" | ["Ответ 1", "Ответ 2"] } (или JSON-строка) для matching_table.'
+              ),
+            matches: z
+              .record(z.string(), z.union([z.string(), z.array(z.string())]))
+              .optional()
+              .describe(
+                'Альтернатива value для matching_table: словарь { "rowLabel или cellId": "Ответ" | ["Ответ 1", "Ответ 2"] }.'
+              ),
             optionIndex: z
               .number()
               .int()

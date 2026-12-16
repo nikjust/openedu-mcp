@@ -164,7 +164,7 @@ test('extractTestProblems parses radio, checkbox, dropdown, numeric input, MathJ
   assert.equal(summary.problemStatusCounts.partially_correct, 1);
 });
 
-test('setTestAnswers fills radio, checkbox, numeric input, dropdown, textarea and fires change events', () => {
+test('setTestAnswers fills radio, checkbox, numeric input, dropdown, textarea and fires change events', async () => {
   const html = `
     <!DOCTYPE html>
     <html>
@@ -219,7 +219,7 @@ test('setTestAnswers fills radio, checkbox, numeric input, dropdown, textarea an
     changeEvents += 1;
   });
 
-  const res = extractor.setTestAnswers(doc, {
+  const res = await extractor.setTestAnswers(doc, {
     problemId: 'block-v1:TEST+CS101+type@problem+block@solve1',
     answers: [
       { questionIndex: 1, value: 'Вариант Б' },
@@ -301,4 +301,121 @@ test('navigateCourseUnit clicks next/previous and unitIndex controls', () => {
   assert.equal(unitRes.buttonText, 'Юнит 2');
 
   assert.deepEqual(clicked, ['next', 'unit-1']);
+});
+
+test('extractTestProblems and setTestAnswers support MatchingTableVueApp', async () => {
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <body>
+        <div class="xblock-student_view-problem" data-usage-id="block-v1:TEST+MT+type@problem+block@mt1">
+          <h3 class="hd problem-header">.</h3>
+          <div class="problem-progress">0.0/4.0 points (graded)</div>
+          <div class="problem">
+            <div>
+              <div class="adv-app" data-type="MatchingTableVueApp">
+                <div>
+                  <div><p>Распределите элементы по уровням.</p></div>
+                  <table class="matching-table">
+                    <tr>
+                      <td class="conf-text conf-header"><div class="answer"><p>Уровень</p></div></td>
+                      <td class="conf-text conf-header"><div class="answer"><p>Элементы</p></div></td>
+                    </tr>
+                    <tr>
+                      <td class="conf-text conf-header"><div class="answer"><p>1 уровень</p></div></td>
+                      <td id="cell_1" capacity="" data-problem-type="answers" class="conf-answers-place conf-inputable input-place" tabindex="0"></td>
+                    </tr>
+                    <tr>
+                      <td class="conf-text conf-header"><div class="answer"><p>2 уровень</p></div></td>
+                      <td id="cell_2" capacity="" data-problem-type="answers" class="conf-answers-place conf-inputable input-place" tabindex="0"></td>
+                    </tr>
+                  </table>
+                  <div>
+                    <div data-problem-type="answers" class="answers" tabindex="0">
+                      <div id="ans_a" data-problem-type="answer" class="answer" tabindex="0"><p>Элемент А</p></div>
+                      <div id="ans_b" data-problem-type="answer" class="answer" tabindex="0"><p>Элемент Б</p></div>
+                      <div id="ans_c" data-problem-type="answer" class="answer" tabindex="0"><p>Элемент В</p></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div style="display: none">
+                <div class="wrapper-problem-response">
+                  <div class="capa_inputtype textline">
+                    <input type="text" name="input_mt1_2_1" value="" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const { dom, extractor } = createExtractorEnv(html);
+  const doc = dom.window.document;
+
+  // Simulate MatchingTableVueApp drag handler (mousedown on card -> mouseup on dropzone)
+  let draggingCard = null;
+  const syncInput = () => {
+    const payload = { answer: {} };
+    for (const td of doc.querySelectorAll('td.conf-answers-place')) {
+      payload.answer[td.id] = Array.from(td.querySelectorAll('[data-problem-type="answer"]')).map((el) => el.id);
+    }
+    doc.querySelector('input[name="input_mt1_2_1"]').value = JSON.stringify(payload);
+  };
+  doc.addEventListener('mousedown', (e) => {
+    const card = e.target.closest('[data-problem-type="answer"]');
+    if (card) draggingCard = card;
+  });
+  doc.addEventListener('mouseup', (e) => {
+    const zone = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-problem-type="answers"]') : null;
+    if (draggingCard && zone) {
+      zone.appendChild(draggingCard);
+      syncInput();
+    }
+    draggingCard = null;
+  });
+
+  // 1. Test extraction before solving
+  const before = extractor.extractTestProblems(doc, { includeRawText: false });
+  assert.equal(before.problems.length, 1);
+  const q = before.problems[0].questions[0];
+  assert.equal(q.type, 'matching_table');
+  assert.equal(q.prompt, 'Распределите элементы по уровням.');
+  assert.deepEqual([...q.tableHeaders], ['Уровень', 'Элементы']);
+  assert.equal(q.cells.length, 2);
+  assert.equal(q.cells[0].rowLabel, '1 уровень');
+  assert.equal(q.options.length, 3);
+  assert.equal(q.currentAnswer, null);
+
+  // 2. Test solving with multiple answers per cell
+  const solveRes = await extractor.setTestAnswers(doc, {
+    problemId: 'block-v1:TEST+MT+type@problem+block@mt1',
+    answers: [
+      {
+        questionIndex: 1,
+        matches: {
+          '1 уровень': ['Элемент А', 'Элемент Б'],
+          '2 уровень': 'ans_c',
+        },
+      },
+    ],
+  });
+
+  assert.equal(solveRes.found, true);
+  assert.equal(solveRes.results[0].applied, true);
+  assert.deepEqual(JSON.parse(solveRes.results[0].hiddenInputValue), {
+    answer: {
+      cell_1: ['ans_a', 'ans_b'],
+      cell_2: ['ans_c'],
+    },
+  });
+
+  // 3. Verify re-extraction reflects placed cards
+  const after = extractor.extractTestProblems(doc, { includeRawText: false });
+  const qAfter = after.problems[0].questions[0];
+  assert.deepEqual([...qAfter.currentAnswer['1 уровень']], ['Элемент А', 'Элемент Б']);
+  assert.deepEqual([...qAfter.currentAnswer['2 уровень']], ['Элемент В']);
 });
