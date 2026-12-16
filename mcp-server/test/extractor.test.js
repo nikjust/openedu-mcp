@@ -201,7 +201,7 @@ test('setTestAnswers fills radio, checkbox, numeric input, dropdown, textarea an
               </div>
             </div>
             <div class="action">
-              <button class="submit btn-brand" type="button">Отправить</button>
+              <button class="submit btn-brand" type="button" disabled>Отправить</button>
               <button class="save" type="button">Сохранить</button>
               <button class="reset" type="button" disabled>Сбросить</button>
             </div>
@@ -215,8 +215,16 @@ test('setTestAnswers fills radio, checkbox, numeric input, dropdown, textarea an
   const doc = dom.window.document;
 
   let changeEvents = 0;
+  let checkboxClickEvents = 0;
+  const submitBtn = doc.querySelector('button.submit');
   doc.addEventListener('change', () => {
     changeEvents += 1;
+  });
+  doc.addEventListener('click', (e) => {
+    if (e.target && e.target.type === 'checkbox') {
+      checkboxClickEvents += 1;
+      submitBtn.disabled = false;
+    }
   });
 
   const res = await extractor.setTestAnswers(doc, {
@@ -234,6 +242,8 @@ test('setTestAnswers fills radio, checkbox, numeric input, dropdown, textarea an
   assert.equal(res.results.length, 5);
   assert.ok(res.results.every((r) => r.applied === true));
   assert.ok(changeEvents >= 5);
+  assert.ok(checkboxClickEvents >= 1, 'checkboxes should receive native click events so Open edX enables Submit');
+  assert.equal(submitBtn.disabled, false);
 
   // Verify extracted state reflects new answers
   const after = extractor.extractTestProblems(doc, { includeRawText: false });

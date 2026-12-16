@@ -1186,9 +1186,13 @@
           continue;
         }
 
-        targetRadio.checked = true;
-        targetRadio.click();
-        dispatchInputEvents(targetRadio);
+        if (!targetRadio.checked) {
+          targetRadio.click();
+        }
+        if (!targetRadio.checked) {
+          targetRadio.checked = true;
+          dispatchInputEvents(targetRadio);
+        }
         results.push({
           questionIndex: qIndex,
           type: 'single_choice',
@@ -1213,8 +1217,11 @@
             : valuesList.some((v) => matchesOption(v, cb.value, label));
 
           if (cb.checked !== shouldCheck) {
-            cb.checked = shouldCheck;
-            dispatchInputEvents(cb);
+            cb.click();
+            if (cb.checked !== shouldCheck) {
+              cb.checked = shouldCheck;
+              dispatchInputEvents(cb);
+            }
           }
           if (shouldCheck) {
             selectedLabels.push(label || cb.value);
