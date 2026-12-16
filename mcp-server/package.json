@@ -1,0 +1,21 @@
+{
+  "name": "openedu-mcp-server",
+  "version": "1.0.0",
+  "description": "Local MCP server (stdio) with WebSocket bridge for the OpenEdu Chrome extension",
+  "type": "module",
+  "bin": {
+    "openedu-mcp": "./src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "ws": "^8.18.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

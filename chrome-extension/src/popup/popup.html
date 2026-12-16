@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenEdu MCP Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <h1>OpenEdu MCP</h1>
+      <span id="statusBadge" class="badge badge-off">Отключено</span>
+    </header>
+
+    <section class="card">
+      <div id="statusMessage" class="muted">Проверка соединения...</div>
+      <div class="actions-row">
+        <button id="reconnectBtn" class="btn btn-primary" type="button">Переподключить</button>
+        <button id="previewBtn" class="btn btn-secondary" type="button">Проверить вкладку</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Настройки моста</h2>
+      <form id="settingsForm">
+        <label class="field">
+          <span>WebSocket URL</span>
+          <input id="wsUrl" type="text" placeholder="ws://127.0.0.1:8765" required />
+        </label>
+        <label class="field">
+          <span>Токен (необязательно)</span>
+          <input id="token" type="password" placeholder="OPENEDU_MCP_TOKEN" />
+        </label>
+        <label class="checkbox-field">
+          <input id="autoConnect" type="checkbox" checked />
+          <span>Автоподключение при запуске</span>
+        </label>
+        <button class="btn btn-secondary full-width" type="submit">Сохранить и подключить</button>
+      </form>
+    </section>
+
+    <section id="previewCard" class="card hidden">
+      <h2>Сводка активной вкладки</h2>
+      <pre id="previewOutput"></pre>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "OpenEdu MCP Bridge",
+  "version": "1.0.0",
+  "description": "Локальный мост между вкладками openedu.ru и MCP-сервером для чтения тестов, вопросов, подсказок и структуры курсов.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://openedu.ru/*",
+    "https://*.openedu.ru/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "OpenEdu MCP Bridge",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

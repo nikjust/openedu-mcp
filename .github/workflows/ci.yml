@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mcp-server/package-lock.json
+
+      - name: Install dependencies
+        working-directory: mcp-server
+        run: npm ci
+
+      - name: Run unit tests
+        working-directory: mcp-server
+        run: npm test
+
+      - name: Validate Chrome extension manifest and scripts
+        run: |
+          node -e "
+            const fs = require('fs');
+            const vm = require('vm');
+            JSON.parse(fs.readFileSync('chrome-extension/manifest.json', 'utf8'));
+            for (const f of [
+              'chrome-extension/src/background.js',
+              'chrome-extension/src/extractor.js',
+              'chrome-extension/src/popup/popup.js'
+            ]) {
+              new vm.Script(fs.readFileSync(f, 'utf8'), { filename: f });
+            }
+            console.log('Chrome extension validation passed');
+          "
