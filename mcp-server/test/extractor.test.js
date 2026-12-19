@@ -429,3 +429,165 @@ test('extractTestProblems and setTestAnswers support MatchingTableVueApp', async
   assert.deepEqual([...qAfter.currentAnswer['1 уровень']], ['Элемент А', 'Элемент Б']);
   assert.deepEqual([...qAfter.currentAnswer['2 уровень']], ['Элемент В']);
 });
+
+test('extractTestProblems extracts images, figures, tables, and option images', () => {
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <body>
+        <div class="xblock-student_view-problem" data-usage-id="block-v1:TEST+IMG+type@problem+block@imgtbl1">
+          <h3 class="hd problem-header">Задача с рисунком и таблицей</h3>
+          <div class="problem">
+            <div>
+              <p>Рассмотрите схему и таблицу ниже.</p>
+              <figure>
+                <img src="/asset-v1:TEST+IMG+type@asset+block@scheme.png" alt="Схема цепи" width="640" height="400" />
+                <figcaption>Рис. 1. Электрическая цепь</figcaption>
+              </figure>
+              <table>
+                <caption>Таблица параметров</caption>
+                <thead>
+                  <tr><th>Параметр</th><th>Значение</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>U</td><td>12 В</td></tr>
+                  <tr><td>R</td><td>4 Ом</td></tr>
+                </tbody>
+              </table>
+
+              <div class="wrapper-problem-response">
+                <fieldset>
+                  <legend class="response-fieldset-legend">Какой график соответствует закону Ома?</legend>
+                  <div class="field">
+                    <label>
+                      <input type="radio" name="g1" value="a" />
+                      <img src="/asset-v1:TEST+IMG+type@asset+block@graph_a.png" alt="График А" />
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>
+                      <input type="radio" name="g1" value="b" />
+                      <img src="https://cdn.example.com/graph_b.png" alt="График Б" />
+                    </label>
+                  </div>
+                </fieldset>
+              </div>
+
+              <div class="wrapper-problem-response">
+                <table>
+                  <thead>
+                    <tr><th>Утверждение</th><th>Ответ</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Ток равен 3 А</td>
+                      <td>
+                        <select id="t_sel_1">
+                          <option value="yes">Да</option>
+                          <option value="no">Нет</option>
+                        </select>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const { dom, extractor } = createExtractorEnv(html);
+  const doc = dom.window.document;
+  const extracted = extractor.extractTestProblems(doc, { includeRawText: true });
+
+  assert.equal(extracted.problems.length, 1);
+  const p = extracted.problems[0];
+
+  // Intro text preserves image marker and formatted table rows
+  assert.match(p.introText, /\[Изображение: Схема цепи\]/);
+  assert.match(p.introText, /Рис\. 1\. Электрическая цепь/);
+  assert.match(p.introText, /U \| 12 В/);
+  assert.match(p.introText, /R \| 4 Ом/);
+
+  // Problem-level images (absolute URLs resolved)
+  assert.equal(p.images.length, 3);
+  assert.equal(
+    p.images[0].src,
+    'https://courses.openedu.ru/asset-v1:TEST+IMG+type@asset+block@scheme.png'
+  );
+  assert.equal(p.images[0].alt, 'Схема цепи');
+  assert.equal(p.images[0].caption, 'Рис. 1. Электрическая цепь');
+  assert.equal(p.images[0].width, 640);
+  assert.equal(p.images[0].height, 400);
+  assert.equal(p.images[2].src, 'https://cdn.example.com/graph_b.png');
+
+  // Problem-level tables (both data table and input table)
+  assert.equal(p.tables.length, 2);
+  assert.equal(p.tables[0].caption, 'Таблица параметров');
+  assert.deepEqual([...p.tables[0].headers], ['Параметр', 'Значение']);
+  assert.equal(p.tables[0].hasInputs, false);
+  assert.match(p.tables[0].markdown, /\| Параметр \| Значение \|/);
+  assert.match(p.tables[0].markdown, /\| --- \| --- \|/);
+  assert.match(p.tables[0].markdown, /\| U \| 12 В \|/);
+
+  assert.equal(p.tables[1].hasInputs, true);
+
+  // Question 1 options carry their images
+  assert.equal(p.questions[0].type, 'single_choice');
+  assert.equal(p.questions[0].options[0].images.length, 1);
+  assert.equal(p.questions[0].options[0].images[0].alt, 'График А');
+  assert.equal(p.questions[0].options[1].images[0].alt, 'График Б');
+
+  // Question 2 carries the table
+  assert.equal(p.questions[1].type, 'dropdown');
+  assert.equal(p.questions[1].tables.length, 1);
+  assert.equal(p.questions[1].tables[0].hasInputs, true);
+});
+
+test('getProblemImages returns base64 data for data URLs and fetched images', async () => {
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <body>
+        <div class="xblock-student_view-problem" data-usage-id="block-v1:TEST+IMG+type@problem+block@p_img">
+          <div class="problem">
+            <div>
+              <img src="data:image/png;base64,${pngBase64}" alt="Встроенная картинка" />
+              <img src="/asset-v1:TEST+IMG+type@asset+block@fetched.png" alt="Загружаемая картинка" />
+            </div>
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const { dom, extractor } = createExtractorEnv(html);
+  const pngBytes = Buffer.from(pngBase64, 'base64');
+  dom.window.fetch = async (url) => {
+    assert.equal(url, 'https://courses.openedu.ru/asset-v1:TEST+IMG+type@asset+block@fetched.png');
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => pngBytes.buffer.slice(pngBytes.byteOffset, pngBytes.byteOffset + pngBytes.byteLength),
+    };
+  };
+
+  const result = await extractor.getProblemImages(dom.window.document, {
+    problemId: 'block-v1:TEST+IMG+type@problem+block@p_img',
+  });
+
+  assert.equal(result.found, true);
+  assert.equal(result.images.length, 2);
+  assert.equal(result.images[0].alt, 'Встроенная картинка');
+  assert.equal(result.images[0].mimeType, 'image/png');
+  assert.equal(result.images[0].data, pngBase64);
+
+  assert.equal(result.images[1].alt, 'Загружаемая картинка');
+  assert.equal(result.images[1].mimeType, 'image/png');
+  assert.equal(result.images[1].data, pngBase64);
+  assert.equal(result.images[1].byteLength, pngBytes.byteLength);
+});

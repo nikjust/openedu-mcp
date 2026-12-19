@@ -84,7 +84,7 @@ export function registerOpenEduTools(server, bridge) {
 
   server.tool(
     'get_test_problems',
-    'Извлечь все тестовые задания и вопросы с открытой страницы openedu.ru (включая вложенные Open edX iframe): тексты вопросов, формулы, типы заданий, варианты ответов, выбранные/введённые ответы, подсказки, пояснения и статус проверки/баллы.',
+    'Извлечь все тестовые задания и вопросы с открытой страницы openedu.ru (включая вложенные Open edX iframe): тексты вопросов, формулы, таблицы (структура + Markdown), метаданные изображений (URL, alt, подписи), типы заданий, варианты ответов, выбранные/введённые ответы, подсказки, пояснения и статус проверки/баллы.',
     {
       tabId: z
         .number()
@@ -274,6 +274,75 @@ export function registerOpenEduTools(server, bridge) {
           unitIndex,
         });
         return jsonResult(data);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    'get_problem_images',
+    'Загрузить изображения из тестовых заданий на открытой странице openedu.ru (с учётом авторизованной сессии Chrome) и вернуть их вместе с метаданными в формате MCP image content для визуального анализа.',
+    {
+      tabId: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe('ID вкладки Chrome из list_openedu_tabs. Если не указан, используется активная вкладка openedu.ru.'),
+      problemId: z
+        .string()
+        .optional()
+        .describe('ID задания (problemId из get_test_problems). Если не указан, собираются изображения со всех заданий на странице.'),
+      maxImages: z
+        .number()
+        .int()
+        .min(1)
+        .max(12)
+        .optional()
+        .default(6)
+        .describe('Максимальное количество изображений для загрузки за один вызов (1–12, по умолчанию 6).'),
+    },
+    async ({ tabId, problemId, maxImages }) => {
+      try {
+        const result = await bridge.call(
+          'get_problem_images',
+          { tabId, problemId, maxImages },
+          30000
+        );
+
+        const images = Array.isArray(result.images) ? result.images : [];
+        const metadata = images.map(({ data, ...rest }) => ({
+          ...rest,
+          loaded: Boolean(data),
+        }));
+
+        const content = [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                tab: result.tab,
+                totalImages: metadata.length,
+                images: metadata,
+              },
+              null,
+              2
+            ),
+          },
+        ];
+
+        for (const img of images) {
+          if (img.data && img.mimeType) {
+            content.push({
+              type: 'image',
+              data: img.data,
+              mimeType: img.mimeType,
+            });
+          }
+        }
+
+        return { content };
       } catch (err) {
         return errorResult(err);
       }

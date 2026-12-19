@@ -18,21 +18,81 @@
   }
 
   /**
+   * Resolve a potentially relative URL against the document location.
+   * @param {string | null | undefined} rawUrl
+   * @param {Document | null | undefined} doc
+   * @returns {string | null}
+   */
+  function resolveAbsoluteUrl(rawUrl, doc) {
+    if (!rawUrl) return null;
+    const trimmed = String(rawUrl).trim();
+    if (!trimmed) return null;
+    if (/^data:image\//i.test(trimmed)) return trimmed;
+    try {
+      const base = doc && doc.location ? doc.location.href : undefined;
+      return base ? new URL(trimmed, base).toString() : trimmed;
+    } catch {
+      return trimmed;
+    }
+  }
+
+  /**
+   * Check whether a table element is a decorative/internal layout table (e.g. MathJax or MatchingTable).
+   * @param {Element} tableEl
+   * @returns {boolean}
+   */
+  function isIgnoredTable(tableEl) {
+    if (!tableEl) return true;
+    if (tableEl.matches('.matching-table')) return true;
+    if (
+      tableEl.closest(
+        'mjx-container, .MathJax, .MathJax_Display, .MathJax_CHTML, .MathJax_SVG, .status, .notification'
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Check whether an image element is meaningful (not a hidden/status/assistive icon).
+   * @param {Element} imgEl
+   * @returns {boolean}
+   */
+  function isMeaningfulImage(imgEl) {
+    if (!imgEl) return false;
+    const rawSrc = imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '';
+    if (!rawSrc.trim()) return false;
+    if (
+      imgEl.closest(
+        'mjx-container, mjx-assistive-mml, .MathJax, .MathJax_CHTML, .MathJax_SVG, .sr, .sr-only, .visually-hidden, .status-icon'
+      )
+    ) {
+      return false;
+    }
+    if (imgEl.getAttribute('aria-hidden') === 'true' && !normalizeText(imgEl.getAttribute('alt') || '')) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Extract readable text from an element without mutating the live DOM.
-   * Preserves MathJax LaTeX expressions and removes duplicate assistive nodes.
+   * Preserves MathJax LaTeX expressions, marks images, formats tables, and removes duplicate assistive nodes.
    * @param {Element | null | undefined} el
    * @returns {string}
    */
   function extractCleanText(el) {
     if (!el) return '';
     const clone = el.cloneNode(true);
+    const ownerDoc = clone.ownerDocument;
 
     // Replace MathJax TeX scripts with inline/display LaTeX markers
     const texScripts = clone.querySelectorAll('script[type^="math/tex"]');
     for (const script of texScripts) {
       const type = (script.getAttribute('type') || '').toLowerCase();
       const tex = (script.textContent || '').trim();
-      const textNode = clone.ownerDocument.createTextNode(
+      const textNode = ownerDoc.createTextNode(
         type.includes('mode=display') ? ` $$${tex}$$ ` : ` $${tex}$ `
       );
       script.replaceWith(textNode);
@@ -47,7 +107,219 @@
       node.remove();
     }
 
+    // Replace meaningful images with readable inline placeholders
+    const imgs = clone.querySelectorAll('img');
+    for (const img of imgs) {
+      if (!isMeaningfulImage(img)) {
+        img.remove();
+        continue;
+      }
+      const alt = normalizeText(img.getAttribute('alt') || '');
+      const title = normalizeText(img.getAttribute('title') || '');
+      const desc = alt || title;
+      const marker = desc ? ` [Изображение: ${desc}] ` : ' [Изображение] ';
+      img.replaceWith(ownerDoc.createTextNode(marker));
+    }
+
+    // Format tables into readable line-separated rows instead of smashing cell texts together
+    const tables = Array.from(clone.querySelectorAll('table')).reverse();
+    if (clone.nodeType === 1 && clone.tagName === 'TABLE') {
+      tables.push(clone);
+    }
+    for (const table of tables) {
+      if (isIgnoredTable(table)) continue;
+      const lines = [];
+      const caption = table.querySelector('caption');
+      if (caption) {
+        const capText = normalizeText(caption.textContent || '');
+        if (capText) lines.push(capText);
+      }
+      const trs = Array.from(table.querySelectorAll('tr'));
+      for (const tr of trs) {
+        const cells = Array.from(tr.children).filter(
+          (c) => c.tagName === 'TD' || c.tagName === 'TH'
+        );
+        if (cells.length === 0) continue;
+        const cellTexts = cells.map((c) => normalizeText(c.textContent || '').replace(/\n+/g, ' '));
+        lines.push(cellTexts.join(' | '));
+      }
+      if (table === clone) {
+        return normalizeText(lines.join('\n'));
+      }
+      table.replaceWith(ownerDoc.createTextNode(`\n${lines.join('\n')}\n`));
+    }
+
     return normalizeText(clone.textContent || '');
+  }
+
+  /**
+   * Extract metadata for meaningful images inside a container element.
+   * @param {Element | null | undefined} root
+   * @param {Document | null | undefined} doc
+   * @param {string} [defaultLocation='problem']
+   * @param {Set<string>} [seenUrls]
+   */
+  function extractImages(root, doc, defaultLocation = 'problem', seenUrls = new Set()) {
+    if (!root) return [];
+    const ownerDoc = doc || root.ownerDocument;
+    const imgs = Array.from(root.querySelectorAll('img'));
+    const results = [];
+
+    for (const img of imgs) {
+      if (!isMeaningfulImage(img)) continue;
+      const rawSrc = img.getAttribute('src') || img.getAttribute('data-src') || '';
+      const src = resolveAbsoluteUrl(rawSrc, ownerDoc);
+      if (!src) continue;
+
+      const alt = normalizeText(img.getAttribute('alt') || '') || null;
+      const title = normalizeText(img.getAttribute('title') || '') || null;
+      const figure = img.closest('figure');
+      const figcaption = figure ? figure.querySelector('figcaption') : null;
+      const caption = figcaption ? extractCleanText(figcaption) || null : null;
+
+      const widthAttr = Number.parseInt(img.getAttribute('width') || '', 10);
+      const heightAttr = Number.parseInt(img.getAttribute('height') || '', 10);
+      const width = img.naturalWidth || (Number.isFinite(widthAttr) ? widthAttr : null);
+      const height = img.naturalHeight || (Number.isFinite(heightAttr) ? heightAttr : null);
+
+      const dedupeKey = `${src}::${defaultLocation}`;
+      if (seenUrls.has(dedupeKey)) continue;
+      seenUrls.add(dedupeKey);
+
+      results.push({
+        index: results.length + 1,
+        src,
+        alt,
+        title,
+        caption,
+        width,
+        height,
+        location: defaultLocation,
+      });
+    }
+
+    return results;
+  }
+
+  /**
+   * Format headers + rows into a compact GFM Markdown table.
+   * @param {string[]} headers
+   * @param {string[][]} rows
+   * @returns {string}
+   */
+  function formatMarkdownTable(headers, rows) {
+    const colCount = Math.max(
+      headers.length,
+      ...rows.map((r) => r.length),
+      0
+    );
+    if (colCount === 0) return '';
+
+    const escapeCell = (val) =>
+      normalizeText(String(val ?? ''))
+        .replace(/\|/g, '\\|')
+        .replace(/\n+/g, '<br>');
+
+    const padRow = (row) => {
+      const out = [];
+      for (let i = 0; i < colCount; i++) {
+        out.push(escapeCell(row[i] ?? ''));
+      }
+      return `| ${out.join(' | ')} |`;
+    };
+
+    const lines = [];
+    if (headers.length > 0) {
+      lines.push(padRow(headers));
+      lines.push(`| ${Array(colCount).fill('---').join(' | ')} |`);
+      for (const r of rows) lines.push(padRow(r));
+    } else if (rows.length > 0) {
+      lines.push(padRow(rows[0]));
+      lines.push(`| ${Array(colCount).fill('---').join(' | ')} |`);
+      for (const r of rows.slice(1)) lines.push(padRow(r));
+    }
+
+    return lines.join('\n');
+  }
+
+  /**
+   * Extract structured tables (excluding MatchingTable and internal MathJax tables) from a container.
+   * @param {Element | null | undefined} root
+   * @returns {Array<{ index: number, caption: string | null, headers: string[], rows: string[][], markdown: string, hasInputs: boolean }>}
+   */
+  function extractTables(root) {
+    if (!root) return [];
+    const allTables = Array.from(root.querySelectorAll('table')).filter((t) => !isIgnoredTable(t));
+    // Keep only top-level tables (avoid duplicating nested layout tables)
+    const topTables = allTables.filter(
+      (t) => !allTables.some((other) => other !== t && other.contains(t))
+    );
+
+    const results = [];
+    topTables.forEach((table) => {
+      const captionEl = table.querySelector(':scope > caption');
+      const caption = captionEl ? extractCleanText(captionEl) || null : null;
+
+      const allTrs = Array.from(table.querySelectorAll('tr')).filter(
+        (tr) => tr.closest('table') === table
+      );
+      if (allTrs.length === 0) return;
+
+      const parseRowCells = (tr) => {
+        const cells = Array.from(tr.children).filter(
+          (c) => c.tagName === 'TD' || c.tagName === 'TH'
+        );
+        const out = [];
+        for (const cell of cells) {
+          const text = extractCleanText(cell);
+          const colspan = Number.parseInt(cell.getAttribute('colspan') || '1', 10);
+          out.push(text);
+          if (Number.isFinite(colspan) && colspan > 1) {
+            for (let k = 1; k < Math.min(colspan, 10); k++) {
+              out.push('');
+            }
+          }
+        }
+        return out;
+      };
+
+      let headers = [];
+      let bodyTrs = allTrs;
+
+      const thead = table.querySelector(':scope > thead');
+      if (thead) {
+        const headTr = thead.querySelector('tr');
+        if (headTr) {
+          headers = parseRowCells(headTr);
+          bodyTrs = allTrs.filter((tr) => !thead.contains(tr));
+        }
+      } else {
+        const firstCells = Array.from(allTrs[0].children).filter(
+          (c) => c.tagName === 'TD' || c.tagName === 'TH'
+        );
+        const allTh = firstCells.length > 0 && firstCells.every((c) => c.tagName === 'TH');
+        if (allTh) {
+          headers = parseRowCells(allTrs[0]);
+          bodyTrs = allTrs.slice(1);
+        }
+      }
+
+      const rows = bodyTrs.map(parseRowCells).filter((r) => r.length > 0);
+      const hasInputs = Boolean(
+        table.querySelector('input, select, textarea')
+      );
+
+      results.push({
+        index: results.length + 1,
+        caption,
+        headers,
+        rows,
+        markdown: formatMarkdownTable(headers, rows),
+        hasInputs,
+      });
+    });
+
+    return results;
   }
 
   /**
@@ -282,6 +554,10 @@
           label: labelText,
           selected: Boolean(input.checked),
         };
+        const optImages = extractImages(fieldContainer, wrapper.ownerDocument, 'option');
+        if (optImages.length > 0) {
+          opt.images = optImages;
+        }
         if (optStatus !== 'unknown') {
           opt.correctness = optStatus;
         }
@@ -331,7 +607,10 @@
         .join('\n')
     );
 
-    return {
+    const qImages = extractImages(wrapper, wrapper.ownerDocument, 'question');
+    const qTables = extractTables(wrapper);
+
+    const questionObj = {
       index,
       type,
       prompt: prompt || null,
@@ -340,6 +619,13 @@
       status: detectStatus(wrapper),
       feedback: feedback || null,
     };
+    if (qImages.length > 0) {
+      questionObj.images = qImages;
+    }
+    if (qTables.length > 0) {
+      questionObj.tables = qTables;
+    }
+    return questionObj;
   }
 
   /**
@@ -435,11 +721,17 @@
 
     rows.forEach((tr, rIdx) => {
       const tds = Array.from(tr.children);
-      const fixedTextsInRow = tds
-        .filter((td) => !td.matches('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]'))
+      const fixedCells = tds.filter(
+        (td) => !td.matches('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]')
+      );
+      const fixedTextsInRow = fixedCells
         .map((td) => extractCleanText(td))
         .filter(Boolean);
       const rowLabel = fixedTextsInRow.join(' | ') || `Row ${rIdx + 1}`;
+      const rowImages = [];
+      for (const ftd of fixedCells) {
+        rowImages.push(...extractImages(ftd, innerProblem.ownerDocument, 'matching_cell'));
+      }
 
       tds.forEach((td, cIdx) => {
         if (!td.matches('.conf-answers-place, .conf-inputable, [data-problem-type="answers"]')) {
@@ -455,18 +747,23 @@
           const label = extractCleanText(el);
           if (ansId && !seenOptionIds.has(ansId)) {
             seenOptionIds.add(ansId);
-            options.push({
+            const optObj = {
               id: ansId,
               value: ansId,
               label,
               selected: true,
               placedInCellId: cellId,
-            });
+            };
+            const cardImgs = extractImages(el, innerProblem.ownerDocument, 'matching_option');
+            if (cardImgs.length > 0) {
+              optObj.images = cardImgs;
+            }
+            options.push(optObj);
           }
           return { id: ansId || null, label };
         });
 
-        cells.push({
+        const cellObj = {
           cellId,
           rowIndex: rIdx,
           rowLabel,
@@ -474,7 +771,11 @@
           colLabel: tableHeaders[cIdx] || null,
           capacity,
           assignedAnswers,
-        });
+        };
+        if (rowImages.length > 0) {
+          cellObj.images = rowImages;
+        }
+        cells.push(cellObj);
       });
     });
 
@@ -489,13 +790,18 @@
       if (!label && !ansId) continue;
       if (ansId && seenOptionIds.has(ansId)) continue;
       if (ansId) seenOptionIds.add(ansId);
-      options.push({
+      const optObj = {
         id: ansId || null,
         value: ansId || label,
         label,
         selected: false,
         placedInCellId: null,
-      });
+      };
+      const cardImgs = extractImages(el, innerProblem.ownerDocument, 'matching_option');
+      if (cardImgs.length > 0) {
+        optObj.images = cardImgs;
+      }
+      options.push(optObj);
     }
 
     const currentAnswer = {};
@@ -509,8 +815,9 @@
 
     const hiddenInput = innerProblem.querySelector('.capa_inputtype input[type="text"], input[name^="input_"]');
     const status = detectStatus(innerProblem);
+    const mtImages = extractImages(appEl, innerProblem.ownerDocument, 'matching_table');
 
-    return {
+    const mtQuestion = {
       index: 1,
       type: 'matching_table',
       prompt: prompt || null,
@@ -522,6 +829,10 @@
       status,
       feedback: null,
     };
+    if (mtImages.length > 0) {
+      mtQuestion.images = mtImages;
+    }
+    return mtQuestion;
   }
 
   /**
@@ -554,7 +865,7 @@
       const dueDateEl = container.querySelector('.problem-due-date, .due-date');
       const dueDate = dueDateEl ? extractCleanText(dueDateEl) : null;
 
-      // Extract introductory text paragraphs before response wrappers
+      // Extract introductory text paragraphs, tables, and figures before response wrappers
       const introParts = [];
       const problemBody = innerProblem.querySelector(':scope > div') || innerProblem;
       for (const child of Array.from(problemBody.children)) {
@@ -565,7 +876,12 @@
         ) {
           continue;
         }
-        if (child.matches('p, ul, ol, pre, blockquote, .problem-statement')) {
+        if (
+          child.matches('p, ul, ol, pre, blockquote, .problem-statement, table, figure') ||
+          (child.matches('div') &&
+            !child.querySelector('.wrapper-problem-response, .action, .adv-app[data-type="MatchingTableVueApp"]') &&
+            child.querySelector('table, img, figure'))
+        ) {
           const txt = extractCleanText(child);
           if (txt) introParts.push(txt);
         }
@@ -620,6 +936,9 @@
         overallStatus = detectStatus(innerProblem);
       }
 
+      const problemImages = extractImages(innerProblem, doc, 'problem');
+      const problemTables = extractTables(innerProblem);
+
       const result = {
         problemId,
         title,
@@ -631,6 +950,13 @@
         questions,
         hints,
       };
+
+      if (problemImages.length > 0) {
+        result.images = problemImages;
+      }
+      if (problemTables.length > 0) {
+        result.tables = problemTables;
+      }
 
       if (includeRawText) {
         result.rawText = extractCleanText(innerProblem);
@@ -1516,13 +1842,124 @@
     return { found: true, frameUrl, navigated: true, target: dir, buttonText };
   }
 
+  /**
+   * Convert a Blob or ArrayBuffer to base64 string without exceeding call stack limits.
+   * @param {ArrayBuffer} buffer
+   * @returns {string}
+   */
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, i + chunkSize);
+      binary += String.fromCharCode.apply(null, sub);
+    }
+    if (typeof btoa === 'function') {
+      return btoa(binary);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(bytes).toString('base64');
+    }
+    throw new Error('Base64 encoding is not available in this environment');
+  }
+
+  /**
+   * Collect images from one or all problems in the document and fetch them as base64
+   * inside the authenticated browser page context.
+   * @param {Document} [doc]
+   * @param {{ problemId?: string, maxImages?: number, maxBytes?: number }} [options]
+   */
+  async function getProblemImages(doc = globalScope.document, options = {}) {
+    const frameUrl = doc.location ? doc.location.href : '';
+    const maxImages =
+      typeof options.maxImages === 'number' ? Math.max(1, Math.min(options.maxImages, 12)) : 6;
+    const maxBytes =
+      typeof options.maxBytes === 'number' ? Math.max(10_000, options.maxBytes) : 5 * 1024 * 1024;
+
+    const containers = findProblemContainers(doc);
+    let targets = [];
+    if (options.problemId) {
+      const resolved = resolveProblemContainer(doc, options.problemId);
+      if (!resolved) {
+        return { found: false, frameUrl, images: [] };
+      }
+      targets = [resolved];
+    } else {
+      targets = containers.map((container, idx) => ({
+        container,
+        problemId: getProblemId(container, idx),
+      }));
+    }
+
+    const collected = [];
+    const seenSrc = new Set();
+
+    for (const target of targets) {
+      const innerProblem = target.container.querySelector('.problem') || target.container;
+      const imgs = extractImages(innerProblem, doc, 'problem');
+      for (const img of imgs) {
+        if (seenSrc.has(img.src)) continue;
+        seenSrc.add(img.src);
+        collected.push({
+          ...img,
+          problemId: target.problemId,
+          index: collected.length + 1,
+        });
+        if (collected.length >= maxImages) break;
+      }
+      if (collected.length >= maxImages) break;
+    }
+
+    const fetched = [];
+    for (const meta of collected) {
+      const item = { ...meta };
+      try {
+        if (/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.test(meta.src)) {
+          const match = meta.src.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          item.mimeType = match[1];
+          item.data = match[2];
+        } else if (typeof fetch === 'function') {
+          const resp = await fetch(meta.src, { credentials: 'include' });
+          if (!resp.ok) {
+            item.error = `HTTP ${resp.status}`;
+          } else {
+            const contentType = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim();
+            const buf = await resp.arrayBuffer();
+            if (buf.byteLength > maxBytes) {
+              item.error = `Изображение слишком большое (${Math.round(buf.byteLength / 1024)} КБ)`;
+            } else {
+              item.mimeType = contentType.startsWith('image/') ? contentType : 'image/png';
+              item.data = arrayBufferToBase64(buf);
+              item.byteLength = buf.byteLength;
+            }
+          }
+        } else {
+          item.error = 'fetch API недоступен';
+        }
+      } catch (err) {
+        item.error = err instanceof Error ? err.message : String(err);
+      }
+      fetched.push(item);
+    }
+
+    return {
+      found: targets.length > 0,
+      frameUrl,
+      images: fetched,
+    };
+  }
+
   globalScope.__openEduMcpExtractor = {
     extractCleanText,
+    extractImages,
+    extractTables,
     extractCourseStructure,
     extractTestProblems,
     summarizeTestStatus,
     setTestAnswers,
     submitTestProblem,
     navigateCourseUnit,
+    getProblemImages,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -481,6 +481,63 @@ async function handleRpc(action, params) {
       };
     }
 
+    case 'get_problem_images': {
+      const tab = await resolveOpenEduTab(params.tabId);
+      const maxImages =
+        typeof params.maxImages === 'number' ? Math.max(1, Math.min(params.maxImages, 12)) : 6;
+      const frames = await runExtractor(tab.id, 'getProblemImages', {
+        problemId: params.problemId,
+        maxImages,
+      });
+
+      const images = [];
+      const seenSrc = new Set();
+      for (const frame of frames) {
+        if (!frame || !Array.isArray(frame.images)) continue;
+        for (const img of frame.images) {
+          if (seenSrc.has(img.src)) continue;
+          seenSrc.add(img.src);
+          images.push({ ...img, frameUrl: frame.frameUrl });
+          if (images.length >= maxImages) break;
+        }
+        if (images.length >= maxImages) break;
+      }
+
+      // Fallback: if page-context fetch failed (e.g. CORS), retry from the MV3 service worker
+      for (const img of images) {
+        if (img.data || !img.src || !/^https?:\/\//i.test(img.src)) continue;
+        try {
+          const resp = await fetch(img.src, { credentials: 'include' });
+          if (!resp.ok) continue;
+          const contentType = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim();
+          const buf = await resp.arrayBuffer();
+          if (buf.byteLength > 5 * 1024 * 1024) continue;
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+          }
+          img.mimeType = contentType.startsWith('image/') ? contentType : 'image/png';
+          img.data = btoa(binary);
+          img.byteLength = buf.byteLength;
+          delete img.error;
+        } catch {
+          // keep original error from page context
+        }
+      }
+
+      return {
+        tab: {
+          tabId: tab.id,
+          title: tab.title || '',
+          url: tab.url || '',
+        },
+        totalImages: images.length,
+        images,
+      };
+    }
+
     default:
       throw new Error(`Неизвестное действие: ${action}`);
   }
