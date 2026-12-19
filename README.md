@@ -31,7 +31,23 @@ flowchart LR
 - **Node.js** 18+ (рекомендуется 20/22+)
 - **Google Chrome** (или другой Chromium-браузер с поддержкой Manifest V3)
 
-### 1. Клонируйте репозиторий и установите зависимости
+### Автоустановка на Windows (`install.bat`)
+
+Запустите [install.bat](install.bat) двойным кликом или из терминала — откроется интерактивное меню с пошаговыми подтверждениями (остановка старых процессов, `npm install`, проверка и очистка старых/дублирующих конфигов, настройка **Antigravity**, **Claude Desktop**, **Claude Code**, **OpenAI Codex CLI**, **OpenCode**, **Cursor**, **Windsurf**, **Gemini CLI** с резервным копированием `.bak`, диагностика и проверка живого подключения расширения):
+
+```bat
+install.bat
+```
+
+Поддерживаемые флаги (для неинтерактивного запуска):
+
+```bat
+install.bat --auto                                   # настроить все обнаруженные клиенты
+install.bat --clients antigravity,claude,codex,opencode
+install.bat --all --port 8765                        # настроить все клиенты из списка
+```
+
+### 1. Ручная установка: клонируйте репозиторий и установите зависимости
 
 ```bash
 git clone https://github.com/nikjust/openedu-mcp.git

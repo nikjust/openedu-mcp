@@ -9,7 +9,9 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test test/*.test.js",
-    "diagnose": "node scripts/diagnose.js"
+    "diagnose": "node scripts/diagnose.js",
+    "setup": "node scripts/installer.js",
+    "install-clients": "node scripts/install-clients.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

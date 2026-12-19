@@ -6,6 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { inspectExistingInstallations } from './install-clients.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mcpDir = path.resolve(__dirname, '..');
@@ -374,8 +375,23 @@ async function main() {
     logFail(`Ошибка проверки порта ${HOST}:${PORT}`, portCheck.code);
   }
 
-  // 6. Antigravity config check
+  // 6. Antigravity config + legacy/duplicate installations across all clients
   checkMcpConfig();
+
+  const legacyFindings = inspectExistingInstallations({ indexPath });
+  if (legacyFindings.length === 0) {
+    logOk('Проверка старых/дублирующих установок', 'конфликтов не найдено');
+  } else {
+    for (const f of legacyFindings) {
+      const msg = `${f.clientName} (${f.configPath})`;
+      const hint = `${f.reason}. Запустите install.bat (или npm run install-clients -- --clean-legacy) для автоисправления.`;
+      if (f.severity === 'fail') {
+        logFail('Старая/битая установка', msg, hint);
+      } else {
+        logWarn('Старая/альтернативная установка', msg, hint);
+      }
+    }
+  }
 
   // 7. MCP stdio smoke test (only if deps exist)
   if (missingDeps.length === 0 && missingServer.length === 0) {
